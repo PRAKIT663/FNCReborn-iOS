@@ -1,0 +1,149 @@
+name: FNC A16 S1 unsigned IPA
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: fnc-a16-s1
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: source
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: trishatiqui1224-ai/fnc-ios
+          ref: f31b0bb20ddd68b69ed7d2c51ad6239886780a8d
+          path: source
+          persist-credentials: false
+          lfs: true
+      - name: Check source and apply S1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f31b0bb20ddd68b69ed7d2c51ad6239886780a8d"
+          git apply --check ../FNC-A16-S1.patch
+          git apply ../FNC-A16-S1.patch
+          git diff --check
+          test -d /Applications/Xcode_16.4.app/Contents/Developer
+          echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare dependencies
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          command -v ninja || brew install ninja
+          python3 -m pip install -r requirements.txt
+          git submodule update --init --recursive
+          xcodebuild -version
+      - name: 'Setup AppIcon & Assets Catalog'
+        run: |
+          set -euo pipefail
+          python3 tools/generate_appicon.py
+      - name: 'Extract Shaders & Generate Seed Pipeline Cache'
+        run: |
+          set -euo pipefail
+          python3 tools/extract_shaders.py
+      - name: 'Restore or Prepare Game Codegen (PowerPC to C++)'
+        run: |
+          set -euo pipefail
+          mkdir -p generated/default
+          python3 tools/generate_code.py --unpack-cache
+      - name: 'Prepare ReXGlue iOS SDK'
+        run: |
+          set -euo pipefail
+          python3 tools/ios/prepare_sdk.py --sdk "../rexglue-sdk-ios"
+          cd ../rexglue-sdk-ios
+          sdk_tag=v0.10.0
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$sdk_tag^{commit}")"
+      - name: 'Verify Codegen (Fail-Fast)'
+        run: |
+          set -euo pipefail
+          python3 tools/verify_codegen.py
+      - name: 'Pre-Flight Check: Verify Argv & Post-Launcher Handoff (ASan/UBSan)'
+        run: |
+          set -euo pipefail
+          echo "[CI] Compiling and running host argv deduplication and handoff test with ASan/UBSan..."
+          clang++ -std=c++20 -fsanitize=address,undefined -Wall -Wextra tools/test_argv_dedup.cpp -o /tmp/test_argv_dedup
+          /tmp/test_argv_dedup
+          rm -f /tmp/test_argv_dedup
+          echo "[CI] Pre-flight handoff test PASSED with 0 sanitize violations."
+      - name: 'Configure CMake for iOS (arm64 Native)'
+        run: |
+          set -euo pipefail
+          cd ios
+          export CC="$(xcrun --sdk iphoneos --find clang)"
+          export CXX="$(xcrun --sdk iphoneos --find clang++)"
+          export OBJC="${CC}"
+          export OBJCXX="${CXX}"
+          cmake --preset ios \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.3 \
+            -DREX_PLATFORM_IOS=1 \
+            -DCMAKE_C_COMPILER="${CC}" \
+            -DCMAKE_CXX_COMPILER="${CXX}" \
+            -DCMAKE_OBJC_COMPILER="${CC}" \
+            -DCMAKE_OBJCXX_COMPILER="${CXX}" \
+            -DCMAKE_ASM_COMPILER="${CC}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
+      - name: 'Compile and Package IPA'
+        run: |
+          set -euo pipefail
+          cd ios
+          cmake --build --preset ios --target ipa -- -j 4
+      - name: 'Mandatory CI Pre-Upload Verification Gate'
+        run: |
+          set -euo pipefail
+          IPA_PATH="ios/build/FNCReborn-iOS-unsigned.ipa"
+          if [ ! -f "${IPA_PATH}" ]; then
+            IPA_PATH="ios/build/FNCReborn.ipa"
+          fi
+          if [ ! -f "${IPA_PATH}" ]; then
+            echo "[CI Gate] FATAL: IPA not found!"
+            exit 1
+          fi
+
+          IPA_CONTENTS_SIZE=$(unzip -l "${IPA_PATH}" | awk '/^[[:space:]]*[0-9]+[[:space:]]/ { total += $1 } END { printf "%.0f", total }')
+          echo "[CI Gate] Uncompressed IPA contents: ${IPA_CONTENTS_SIZE} bytes"
+          if [ "${IPA_CONTENTS_SIZE}" -lt 83886080 ]; then
+            echo "[CI Gate] FATAL: uncompressed IPA contents are less than 80 MB (${IPA_CONTENTS_SIZE} bytes)! Recompilation files or frameworks may be missing!"
+            exit 1
+          fi
+
+          echo "[CI Gate] Verifying binary execution permissions in IPA:"
+          zipinfo -l "${IPA_PATH}" | grep -E "Payload/FNCReborn.app/FNCReborn|Payload/FNCReborn.app/Frameworks/"
+
+          echo "[CI Gate] Checking for AppIcon and prewarmed shader cache inside IPA:"
+          unzip -l "${IPA_PATH}" | grep -E "AppIcon|45410915.fbo.vkcache|FNCShaders.metallib"
+
+          mkdir -p dist
+          cp -f "${IPA_PATH}" dist/FNCReborn-iOS-unsigned.ipa
+          cd dist
+          shasum -a 256 FNCReborn-iOS-unsigned.ipa > SHA256SUMS.txt
+          echo "[CI Gate] Generated SHA256SUMS.txt:"
+          cat SHA256SUMS.txt
+          unzip -tq FNCReborn-iOS-unsigned.ipa
+          unzip -p FNCReborn-iOS-unsigned.ipa Payload/FNCReborn.app/FNCReborn > "$RUNNER_TEMP/fnc-bin"
+          grep -aFq 'stability: S1 requested' "$RUNNER_TEMP/fnc-bin"
+          mv FNCReborn-iOS-unsigned.ipa FNC-A16-S1-unsigned.ipa
+          shasum -a 256 FNC-A16-S1-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FNC-A16-S1
+          path: |
+            source/dist/FNC-A16-S1-unsigned.ipa
+            source/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

@@ -1,11 +1,21 @@
 name: FNC A16 S1 unsigned IPA
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: macOS build host (iPhone target stays arm64)
+        type: choice
+        required: true
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
 permissions:
   contents: read
 concurrency: fnc-a16-s1
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.host }}
     timeout-minutes: 90
     defaults:
       run:

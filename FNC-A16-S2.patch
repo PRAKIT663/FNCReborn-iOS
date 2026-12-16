@@ -1,0 +1,104 @@
+--- a/ios/src/ios_main.mm
++++ b/ios/src/ios_main.mm
+@@ -114,6 +114,39 @@
+   return fs::path(tmp.UTF8String);
+ }
+ 
++// Stability trial: create Documents/fnc-original.flag before launch to compare.
++enum class Mode { Original, S1, Precise, Immediate, Queue };
++Mode ModeFor(const fs::path& docs) {
++  static const Mode mode = [&] {
++    auto has = [&](const char* file) {
++      std::error_code ec;
++      return fs::is_regular_file(docs / file, ec);
++    };
++    if (has("fnc-original.flag")) return Mode::Original;
++    if (has("fnc-s1.flag")) return Mode::S1;
++    if (has("fnc-immediate.flag")) return Mode::Immediate;
++    if (has("fnc-queue.flag")) return Mode::Queue;
++    return Mode::Precise;
++  }();
++  return mode;
++}
++
++void SetTrialEnv(Mode mode) {
++  const bool original = mode == Mode::Original;
++  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", original || mode == Mode::Queue ? "0" : "1", 1);
++  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS", original ? "1" : "0", 1);
++  setenv("MVK_CONFIG_FAST_MATH_ENABLED", mode == Mode::Precise ? "0" : "1", 1);
++}
++
++void PreservePreviousLog(const fs::path& logs) {
++  std::error_code ec;
++  auto current = logs / "fnc.log";
++  auto bytes = fs::file_size(current, ec);
++  if (ec || bytes == 0) return;
++  fs::rename(current, logs / "fnc.previous.log", ec);
++  if (ec) fnc::boot::Trace("stability: could not rotate fnc.log");
++}
++
+ void SetupFightNightRuntimeDirectories(const fs::path& docs, const fs::path& caches, const fs::path& app_support, const fs::path& tmp) {
+   std::error_code ec;
+   // 1. Sandbox roots
+@@ -156,11 +189,9 @@
+   }
+ 
+   // 5. MoltenVK queue submission & command buffer defaults for iOS
+-  setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 1);
+-  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS", "1", 1);
++  SetTrialEnv(ModeFor(docs));
+   setenv("MVK_CONFIG_RESUME_LOST_DEVICE", "0", 1);
+   setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 1);
+-  setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 1);
+ 
+   // 6. SDL iOS orientation & touch hint setup
+   setenv("SDL_IOS_ORIENTATIONS", "LandscapeLeft LandscapeRight", 1);
+@@ -255,6 +286,15 @@
+   SetArgument(args, "--texture_cache_memory_limit_render_to_texture=256");
+   SetArgument(args, "--gpu_sin_msaa=true");
+ 
++  if (ModeFor(docs) != Mode::Original) {
++    if (ModeFor(docs) == Mode::Immediate) {
++      SetArgument(args, "--readback_resolve=smart");
++      SetArgument(args, "--readback_resolve_smart_frames=-1");
++    }
++    SetArgument(args, "--ios_async_submits=false");
++    SetArgument(args, "--fnc_frame_rate=30");
++    SetArgument(args, "--ios_fps_cap=30");
++  }
+   return args;
+ }
+ 
+@@ -270,9 +310,9 @@
+     std::signal(SIGFPE, CrashSignalHandler);
+ 
+     setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 1);
+-    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 1);
+ 
+     const fs::path docs = DocumentsFolder();
++    SetTrialEnv(ModeFor(docs));
+     const fs::path caches = CachesFolder();
+     const fs::path app_support = ApplicationSupportFolder();
+     const fs::path tmp = TemporaryFolder();
+@@ -285,6 +325,7 @@
+     fnc::boot::SetLogFilePath((docs / "logs" / "fnc.log").string());
+ 
+     // Ensure fnc.log exists with write permissions and has an initial header so it is never 0 KB
++    PreservePreviousLog(docs / "logs");
+     FILE* earlyFnc = std::fopen((docs / "logs" / "fnc.log").c_str(), "w");
+     if (earlyFnc) {
+       std::fprintf(earlyFnc, "[init] FNC Reborn iOS session started (log_level=info)\n");
+@@ -320,6 +361,13 @@
+     rex::audio::ios::PrepareAudioSession();
+ 
+     fnc::boot::Trace(std::string("game: parsing arguments for: ") + gameSource.string());
++    switch (ModeFor(docs)) {
++      case Mode::Precise: fnc::boot::Trace("stability: S2 precise requested fast_math=0"); break;
++      case Mode::Immediate: fnc::boot::Trace("stability: S2 immediate requested smart_frames=-1"); break;
++      case Mode::Queue: fnc::boot::Trace("stability: S2 queue requested sync=0 prefill=0"); break;
++      case Mode::S1: fnc::boot::Trace("stability: S1 baseline"); break;
++      case Mode::Original: fnc::boot::Trace("stability: original graphics and launcher FPS"); break;
++    }
+     auto gameArgs = BuildGameArguments(docs, caches, gameSource);
+ 
+     for (const auto& a : gameArgs) {

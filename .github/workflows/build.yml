@@ -1,4 +1,4 @@
-name: FNC A16 S1 unsigned IPA
+name: FNC A16 S2 unsigned IPA
 on:
   workflow_dispatch:
     inputs:
@@ -32,12 +32,12 @@ jobs:
           path: source
           persist-credentials: false
           lfs: true
-      - name: Check source and apply S1
+      - name: Check source and apply S2
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "f31b0bb20ddd68b69ed7d2c51ad6239886780a8d"
-          git apply --check ../FNC-A16-S1.patch
-          git apply ../FNC-A16-S1.patch
+          git apply --check ../FNC-A16-S2.patch
+          git apply ../FNC-A16-S2.patch
           git diff --check
           test -d /Applications/Xcode_16.4.app/Contents/Developer
           echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
@@ -146,14 +146,14 @@ jobs:
           cat SHA256SUMS.txt
           unzip -tq FNCReborn-iOS-unsigned.ipa
           unzip -p FNCReborn-iOS-unsigned.ipa Payload/FNCReborn.app/FNCReborn > "$RUNNER_TEMP/fnc-bin"
-          grep -aFq 'stability: S1 requested' "$RUNNER_TEMP/fnc-bin"
-          mv FNCReborn-iOS-unsigned.ipa FNC-A16-S1-unsigned.ipa
-          shasum -a 256 FNC-A16-S1-unsigned.ipa > SHA256SUMS.txt
+          grep -aFq 'stability: S2 precise requested' "$RUNNER_TEMP/fnc-bin"
+          mv FNCReborn-iOS-unsigned.ipa FNC-A16-S2-unsigned.ipa
+          shasum -a 256 FNC-A16-S2-unsigned.ipa > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: FNC-A16-S1
+          name: FNC-A16-S2
           path: |
-            source/dist/FNC-A16-S1-unsigned.ipa
+            source/dist/FNC-A16-S2-unsigned.ipa
             source/dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
